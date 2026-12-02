@@ -128,3 +128,70 @@ LIFF アプリの作成にはエンドポイント URL が必要なため、初�
   - API で既定メニューを設定すると、LINE Official Account Manager で設定したメニューより優先されます。
   - メニュー画像を変えるときは `python infra/cdk/rich_menu/make_image.py` で `rich_menu.png` を作り直します
     （ボタンの並びは `handler.py` の `menu_areas` と合わせること）。画像か定義が変わったときだけ登録し直します。
+
+## 8. Node.js 22 サポート終了通知への対応
+
+AWS Lambda の Node.js 22 は **2027年5月30日**にサポート終了となります。
+新規作成の停止は7月29日、既存関数の更新停止は8月31日です。
+移行先の Node.js 24 のサポート終了予定は2028年4月30日です。
+最新の日付は [AWS のランタイム一覧](https://docs.aws.amazon.com/lambda/latest/dg/lambda-runtimes.html)で確認してください。
+
+このスタックのアプリケーション Lambda は Python 3.12 ですが、CDK は次の Node.js 補助 Lambda も作成します。
+
+- `CustomS3AutoDeleteObjectsCustomResourceProviderHandler...`: LIFF 配信用バケットの削除処理
+- `LineRichMenuProviderframeworkonEvent...`: リッチメニュー用カスタムリソースの呼び出し処理
+
+`CustomResourceConfig` でこれらを Node.js 24 に指定しています。対応 API を含む CDK 2.259.0 以降を使用してください。
+設定方法は [AWS CDK の CustomResourceConfig](https://docs.aws.amazon.com/cdk/api/v2/docs/aws-cdk-lib.custom_resources-readme.html#setting-lambda-runtimes) を参照してください。
+コンソールだけでランタイムを変更すると、次回の CDK デプロイで元に戻ることがあります。CDK の依存と生成コードを更新したうえでデプロイします。
+
+リポジトリのルートから、次の手順で確認します（PowerShell）。
+`<profile>` は、このプロジェクトの AWS アカウントに接続するプロファイルに置き換えてください。
+
+```powershell
+$AwsProfile = "<profile>"
+aws login --profile $AwsProfile --region ap-northeast-1
+aws sts get-caller-identity --profile $AwsProfile --region ap-northeast-1
+
+python -m pip install --upgrade -r infra/cdk/requirements.txt
+python -m unittest discover -s infra/cdk/tests -v
+
+cd infra/cdk
+npx --yes aws-cdk@latest diff MedstackHybridStack --profile $AwsProfile
+```
+
+差分で補助 Lambda のランタイムとコードの更新を確認してください。業務 Lambda や Layer などの差分もある場合は、
+デプロイする資材（特に上記の DocAI Layer）を準備・確認してから反映します。
+
+```powershell
+npx --yes aws-cdk@latest deploy MedstackHybridStack --profile $AwsProfile
+```
+
+デプロイ後は、アカウントで有効な全リージョンを調べます。公開済みバージョンも対象に含めます。
+次のコマンドは削除・変更を行いません。アクセス拒否などのエラーが出たリージョンは未確認として扱ってください。
+
+```powershell
+$RegionOutput = aws ec2 describe-regions --profile $AwsProfile --region ap-northeast-1 --output json
+if ($LASTEXITCODE -ne 0) { throw "リージョン一覧の取得に失敗しました" }
+$Regions = ($RegionOutput | ConvertFrom-Json).Regions.RegionName
+foreach ($AwsRegion in $Regions) {
+    Write-Output "Region: $AwsRegion"
+    aws lambda list-functions --profile $AwsProfile --region $AwsRegion --function-version ALL --output json --query "Functions[?Runtime=='nodejs22.x'].{Arn:FunctionArn,Version:Version}"
+    if ($LASTEXITCODE -ne 0) { throw "Lambda 一覧の取得に失敗しました: $AwsRegion" }
+}
+```
+
+残った関数は AWS Health の Affected resources と照合します。他のスタックの関数はその管理元で更新してください。
+公開済みバージョンは直接変更できないため、新しいバージョンを発行してエイリアス等の参照を切り替えます。
+古いバージョンは参照・ロールバック用途を確認してから削除を判断してください。
+
+### 2026年12月2日の本番移行記録
+
+- アカウント `027496193801`、東京リージョンの `MedstackHybridStack` に反映済み（13:24 JST）。
+- 変更セット `codex-node24-20261202T042321Z` により、上記2件の `Runtime` のみを `nodejs22.x` から `nodejs24.x` に更新。
+  本番テンプレートを基に CloudFormation 経由で更新し、既存のコード・Layer・業務リソースを維持しました。
+- スタックは `UPDATE_COMPLETE`、対象2件は `Active` / `Successful`。反映後のテンプレートも予定した差分と一致しました。
+- 稼働コードの Create / Update 処理を Node.js 24 で検証済み（外部通信を模擬）。
+  AWS 上でも両関数の処理を行わない分岐で起動・応答を確認し、成功しました。
+- 有効な全18リージョンを公開済みバージョンも含めて確認し、Node.js 22 の残存は0件でした。
+- CDK 2.259.0 で、リッチメニュー有効・無効の両構成のテンプレート検証が成功しました。

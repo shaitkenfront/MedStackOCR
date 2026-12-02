@@ -30,6 +30,9 @@ class MedstackHybridStack(Stack):
     def __init__(self, scope: Construct, construct_id: str, **kwargs: object) -> None:
         super().__init__(scope, construct_id, **kwargs)
 
+        # CDK が生成する補助 Lambda（S3 自動削除・Provider 等）も Node.js 22 の終了に備える。
+        cr.CustomResourceConfig.of(self).add_lambda_runtime(lambda_.Runtime.NODEJS_24_X)
+
         prefix = str(self.node.try_get_context("prefix") or "medstackocr")
         line_webhook_path = str(self.node.try_get_context("line_webhook_path") or "/webhook/line")
         app_secrets_name = str(self.node.try_get_context("app_secrets_name") or "")
